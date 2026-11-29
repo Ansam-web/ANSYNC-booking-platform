@@ -1,5 +1,6 @@
 import "server-only";
 import { Pool, type PoolClient } from "pg";
+import { getServerEnv } from "./env";
 
 const globalForPg = globalThis as unknown as {
   tenantPool: Pool | undefined;
@@ -10,12 +11,7 @@ function getTenantPool() {
     return globalForPg.tenantPool;
   }
 
-  const connectionString = process.env.TENANT_DATABASE_URL;
-
-  if (!connectionString) {
-    throw new Error("TENANT_DATABASE_URL is not configured.");
-  }
-
+  const connectionString = getServerEnv().TENANT_DATABASE_URL;
   const pool = new Pool({
     connectionString,
     max: 10,

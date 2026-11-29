@@ -19,14 +19,15 @@ These are the main technologies I'm using:
 | TypeScript | To make the code easier to maintain and catch type errors |
 | Tailwind CSS | To build responsive interfaces |
 | PostgreSQL 16 | To store users, organizations, services, and bookings |
-| Prisma ORM 8 | To define the database models and work with PostgreSQL |
+| Prisma ORM 8 (release candidate) | To define the database models and work with PostgreSQL |
 | Docker Compose | To run PostgreSQL locally |
 | Zod | To validate incoming data |
 | bcryptjs | To hash user passwords before saving them |
 | JOSE | To create and verify signed session tokens |
 | FullCalendar | Interactive calendar views |
 | Sonner | Toast notifications |
-| node-postgres (pg) | Tenant-scoped SQL transactions |
+| node-postgres (pg) | Tenant-scoped SQL transactions and password recovery |
+| Nodemailer | SMTP password recovery emails |
 | Postman | API testing and documentation |
 | Git & GitHub | To track changes and submit my work |
 
@@ -69,34 +70,47 @@ This is the current structure of the main project files:
 ANSYNC-booking-platform/
 ├── database/
 │   ├── rls.sql
-│   └── seed.sql
+│   ├── seed.sql
+│   ├── week2-idempotency.sql
+│   └── password-reset.sql
 ├── src/
 │   ├── app/
 │   │   ├── api/
 │   │   │   ├── auth/login/route.ts
+│   │   │   ├── auth/logout/route.ts
+│   │   │   ├── auth/forgot-password/route.ts
+│   │   │   ├── auth/reset-password/route.ts
 │   │   │   ├── bookings/route.ts
 │   │   │   ├── bookings/[bookingId]/route.ts
 │   │   │   ├── services/route.ts
 │   │   │   ├── auth/register/route.ts
 │   │   │   ├── my-workspaces/route.ts
 │   │   │   └── tenants/route.ts
+│   │   ├── dashboard/layout.tsx
 │   │   ├── dashboard/page.tsx
 │   │   ├── dashboard/bookings/page.tsx
 │   │   ├── login/page.tsx
 │   │   ├── register/page.tsx
+│   │   ├── onboarding/layout.tsx
 │   │   ├── onboarding/page.tsx
+│   │   ├── forgot-password/page.tsx
+│   │   ├── reset-password/page.tsx
 │   │   ├── globals.css
 │   │   ├── layout.tsx
 │   │   └── page.tsx
 │   ├── lib/
 │   │   ├── auth.ts
 │   │   ├── tenant-db.ts
+│   │   ├── mail.ts
+│   │   ├── password-reset-db.ts
 │   │   └── env.ts
 │   └── prisma/
 │       ├── contract.prisma
 │       ├── contract.json
 │       ├── contract.d.ts
 │       └── db.ts
+├── postman/
+│   └── ANSYNC.postman_collection.json
 ├── migrations/
 ├── public/
 ├── docker-compose.yml
@@ -245,7 +259,9 @@ After registration, the application creates a signed session token using JOSE an
 
 The session token allows the backend to identify the authenticated user.
 
-The login page provides an interface for entering account credentials and a link for password recovery.
+The login API verifies credentials using bcryptjs. Logout clears the session cookie. Dashboard and onboarding layouts check authentication.
+
+Password recovery sends a real email through SMTP. The server generates a random token, stores only its SHA-256 hash, and expires it after 15 minutes. A successful reset consumes the token, invalidates other unused reset tokens, hashes the new password and increments the user’s `sessionVersion` in one transaction. Session verification checks this version against the database, rejecting older sessions. Recovery requests return a generic response and are throttled per account.
 
 ## API Routes
 
@@ -281,7 +297,7 @@ cd ANSYNC-booking-platform
 ### Step 2 — Install Dependencies
 
 ```bash
-npm install
+npm ci
 ```
 
 ### Step 3 — Set Up Environment Variables
@@ -291,16 +307,24 @@ Create a `.env` file based on `.env.example`.
 The project requires:
 
 ```env
-DATABASE_URL="postgresql://ansync:YOUR_PASSWORD@localhost:5432/ansync_db"
+DATABASE_URL="postgresql://ansync:ansync_dev_password@localhost:5432/ansync_db"
 TENANT_DATABASE_URL="postgresql://ansync_app:YOUR_APP_ROLE_PASSWORD@localhost:5432/ansync_db"
 SESSION_SECRET="REPLACE_WITH_A_RANDOM_SECRET_AT_LEAST_32_CHARACTERS_LONG"
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your-project-email@gmail.com
+SMTP_PASS=your-app-password
+SMTP_FROM="ANSYNC <your-project-email@gmail.com>"
+APP_URL=http://localhost:3000
 ```
 
 The PostgreSQL username, password, and database name must match the values configured in `docker-compose.yml`.
 
 The session secret should be a randomly generated value, not the example shown above.
 
-The real `.env` file is ignored by Git because it contains sensitive information.
+The real `.env` file is ignored by Git because it contains sensitive information. The Docker Compose password shown above is for local development only. Generate a unique session secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+
+For Gmail SMTP, enable two-step verification and create an App Password if your account supports it. Use that password in `SMTP_PASS`, not your normal Gmail password. The sender account and the registered recipient account are separate concepts. Never commit real SMTP credentials. For deployment, set `APP_URL` to the public HTTPS origin; localhost reset links only work on the machine running the app.
 
 ### Step 4 — Start PostgreSQL
 
@@ -315,7 +339,7 @@ This project uses the Prisma ORM 8 contract-based workflow.
 Generate the database contract:
 
 ```bash
-npx prisma contract emit
+npm run contract:emit
 ```
 
 Initialize the database schema:
@@ -324,11 +348,46 @@ Initialize the database schema:
 npx prisma db init
 ```
 
-### Step 6 — Apply RLS Policies and Seed Data
 
-The project includes SQL files for tenant isolation and sample data.
+### Step 6 — Configure Tenant Isolation and Seed Data
 
-Apply the RLS policies using the database administrator:
+Create a restricted PostgreSQL login role for tenant-scoped queries.
+
+Open the PostgreSQL terminal:
+
+```powershell
+docker exec -it ansync-postgres psql -U ansync -d ansync_db
+```
+
+Run the following SQL commands on a fresh database:
+
+```sql
+CREATE ROLE ansync_app
+WITH LOGIN PASSWORD 'YOUR_APP_ROLE_PASSWORD'
+NOSUPERUSER NOBYPASSRLS;
+
+GRANT CONNECT ON DATABASE ansync_db TO ansync_app;
+GRANT USAGE ON SCHEMA public TO ansync_app;
+
+GRANT SELECT ON "Service", "Membership" TO ansync_app;
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON "Booking" TO ansync_app;
+
+GRANT USAGE, SELECT
+ON ALL SEQUENCES IN SCHEMA public TO ansync_app;
+```
+
+Replace the example password with a secure password matching
+the TENANT_DATABASE_URL variable in your .env file.
+
+Exit PostgreSQL:
+
+```sql
+\q
+```
+
+Apply the Row-Level Security policies:
 
 ```powershell
 Get-Content database/rls.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
@@ -340,11 +399,27 @@ Insert the sample data:
 Get-Content database/seed.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
 ```
 
-These commands are written for PowerShell on Windows.
-
 ### Step 7 — Week 2 Database Setup
 
-Ensure the restricted `ansync_app` login role exists with the required table and sequence privileges and a password matching `TENANT_DATABASE_URL`. Apply the Week 2 idempotency SQL script in `database/` using the same PowerShell/psql approach above and its actual repository filename. This creates the `BookingIdempotency` table and its RLS policy.
+Apply the booking idempotency schema and its RLS policy:
+
+```powershell
+Get-Content database/week2-idempotency.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+```
+
+This creates the BookingIdempotency table, configures tenant
+isolation, and grants the required permissions to ansync_app.
+
+The application uses tenant-scoped transactions and idempotency
+keys to prevent duplicate bookings and isolate tenant data.
+
+Apply the password recovery schema **before starting the application** (after creating the restricted role):
+
+```powershell
+Get-Content database/password-reset.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+```
+
+This creates `PasswordResetToken` and adds `User.sessionVersion`, which is required for session verification.
 
 ### Step 8 — Start the Application
 
@@ -363,6 +438,8 @@ http://localhost:3000
 | Home | `/` |
 | Register | `/register` |
 | Login | `/login` |
+| Forgot Password | `/forgot-password` |
+| Reset Password | `/reset-password` |
 | Organization Setup | `/onboarding` |
 | Dashboard | `/dashboard` |
 | Bookings | `/dashboard/bookings` |
@@ -430,6 +507,9 @@ Protected routes use the session cookie obtained through login. Booking endpoint
 | Method | Endpoint | Purpose | Success |
 |---|---|---|---|
 | POST | `/api/auth/login` | Authenticate and set session cookie | 200 |
+| POST | `/api/auth/logout` | Clear session cookie | 200 |
+| POST | `/api/auth/forgot-password` | Request a recovery email | 200 |
+| POST | `/api/auth/reset-password` | Reset password with a valid token | 200 |
 | GET | `/api/my-workspaces` | Retrieve accessible workspaces | 200 |
 | GET | `/api/services?tenantId=3` | Retrieve workspace services | 200 |
 | GET | `/api/bookings?tenantId=3` | List bookings | 200 |
@@ -479,7 +559,7 @@ The dashboard displays toast notifications and a manual retry action. Missing or
 
 ### Postman Testing
 
-Import `ANSYNC.postman_collection.json` into Postman. Start the local database and application, set `baseUrl` to `http://localhost:3000`, enter test credentials locally, and configure `forbiddenTenantId` to an existing workspace the test user cannot access. Use a workspace with at least one service. Run the collection in order with one iteration. Login uses the Postman cookie jar; the unauthorized test must run without the session cookie. Never commit real credentials or session cookies.
+Import `postman/ANSYNC.postman_collection.json` into Postman. Start the local database and application, set `baseUrl` to `http://localhost:3000`, enter test credentials locally, and configure `forbiddenTenantId` to an existing workspace the test user cannot access. Use a workspace with at least one service. Run the collection in order with one iteration. Login uses the Postman cookie jar; the unauthorized test must run without the session cookie. Never commit real credentials or session cookies.
 
 | Test | Expected status |
 |---|---|
@@ -499,7 +579,7 @@ Import `ANSYNC.postman_collection.json` into Postman. Start the local database a
 | Verify deletion | 404 |
 | Unauthorized access | 401 |
 
-All 15 requests passed in my reported local test run. The collection creates and deletes a test booking; its idempotency record remains.
+All 15 requests passed in an earlier reported local test run. Re-run the collection after authentication changes. The collection creates and deletes a test booking; its idempotency record remains.
 
 ### Challenges and Lessons
 
@@ -509,10 +589,19 @@ I worked through calendar styling and dependency compatibility, mobile layout ad
 
 ```bash
 npx tsc --noEmit
+npm run lint
 npm run build
 ```
 
-Run both checks before submitting changes.
+Run all three checks before submitting changes. All three passed in the latest reported local build.
+
+### Password Recovery Testing
+
+Use a registered test account with an accessible email inbox. Request a reset link, open it on the development machine, choose a new password and sign in. Email delivery and sign-in with the new password were verified locally. Also verify rejection of the old password, reused or expired tokens, and older sessions in a second browser. These recovery checks are separate from the booking Postman collection.
+
+### Current Limitations
+
+The application is configured for local development. Production deployment requires HTTPS, secure credentials, a public application URL and additional abuse protection for recovery requests (including IP-based rate limiting). A clean database setup should be verified separately before deployment.
 
 ## Next Steps
 
@@ -525,18 +614,3 @@ In the coming weeks, I plan to extend the platform according to the remaining in
 Full-Stack Developer Intern — Parallax Labs, Cohort 4
 
 GitHub: https://github.com/Ansam-web
-
-## Additional Setup and Authentication Notes
-
-- The login API (`POST /api/auth/login`) verifies account credentials and creates an authenticated session using a signed HTTP-only cookie.
-- The password recovery page (`/forgot-password`) provides a responsive form with email validation. Password reset functionality is not yet implemented.
-
-### Week 2 Database Setup
-
-After applying the initial database schema and RLS policies, run the Week 2 idempotency SQL script:
-
-```powershell
-Get-Content database/week2-idempotency.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
-```
-
-This script creates the BookingIdempotency table, configures its Row-Level Security policy, and grants the required database permissions.

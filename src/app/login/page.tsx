@@ -40,7 +40,36 @@ export default function LoginPage() {
         return;
       }
 
-      router.push("/onboarding");
+      // Check existing workspaces after successful login.
+      const workspaceResponse = await fetch("/api/my-workspaces", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+
+      const workspaceData = await workspaceResponse.json();
+
+      if (!workspaceResponse.ok) {
+        setError(
+          workspaceData.message ||
+            "Unable to load your workspaces. Please try again."
+        );
+        return;
+      }
+
+      if (!Array.isArray(workspaceData.workspaces)) {
+        setError("Invalid workspace response. Please try again.");
+        return;
+      }
+
+      // Existing users go directly to the dashboard.
+      // New users without workspaces go to onboarding.
+      if (workspaceData.workspaces.length > 0) {
+        router.replace("/dashboard");
+      } else {
+        router.replace("/onboarding");
+      }
+
       router.refresh();
     } catch {
       setError("Unable to connect to the server.");

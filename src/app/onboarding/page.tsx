@@ -176,19 +176,26 @@ export default function OnboardingPage() {
               {success}
             </p>
           )}
-
-          {/* Create Workspace Button */}
+        {/* Create Workspace or Continue to Login */}
+        {success ? (
+          <Link
+            href="/login"
+            className="flex w-full items-center justify-center rounded-xl bg-[#5145CD] px-5 py-3 font-semibold text-white transition hover:bg-[#4338B5]"
+          >
+            Continue to Login →
+          </Link>
+        ) : (
           <button
             type="submit"
-            disabled={isLoading || Boolean(success)}
+            disabled={isLoading}
             className="w-full rounded-xl bg-[#5145CD] px-5 py-3 font-semibold text-white transition hover:bg-[#4338B5] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isLoading
               ? "Creating workspace..."
-              : success
-                ? "Workspace created!"
-                : "Create workspace"}
+              : "Create workspace"}
           </button>
+        )}
+
         </form>
 
         <p className="mt-6 text-center text-xs text-slate-400">

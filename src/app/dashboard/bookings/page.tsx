@@ -19,6 +19,7 @@ import {
   Pencil,
   Trash2,
   Building2,
+  LogOut,
 } from "lucide-react";
 
 type Workspace = {
@@ -87,6 +88,7 @@ export default function BookingsPage() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState("");
   const [view, setView] = useState<"calendar" | "list">("calendar");
 
@@ -105,9 +107,28 @@ export default function BookingsPage() {
     (item) => item.id === tenantId
   );
 
+  async function handleLogout() {
+  if (loggingOut || saving) return;
+
+  setLoggingOut(true);
+
+  try {
+    await apiRequest("/api/auth/logout", {
+      method: "POST",
+    });
+
+    window.location.replace("/login");
+  } catch (err) {
+    toast.error(
+      err instanceof Error
+        ? err.message
+        : "Unable to sign out. Please try again."
+    );
+
+    setLoggingOut(false);
+  }
+}
   async function loadWorkspaces() {
-    setLoading(true);
-    setError("");
 
     try {
       const data = await apiRequest("/api/my-workspaces");
@@ -117,8 +138,7 @@ export default function BookingsPage() {
       if (data.workspaces.length > 0) {
         setTenantId(data.workspaces[0].id);
       } else {
-        setError("No workspaces found.");
-        setLoading(false);
+        window.location.replace("/onboarding");
       }
     } catch (err) {
       const message =
@@ -131,18 +151,42 @@ export default function BookingsPage() {
   }
 
   useEffect(() => {
-    void loadWorkspaces();
+  let active = true;
+
+  apiRequest("/api/my-workspaces")
+    .then((data) => {
+      if (!active) return;
+
+      setWorkspaces(data.workspaces);
+
+        if (data.workspaces.length > 0) {
+          setTenantId(data.workspaces[0].id);
+        } else {
+          window.location.replace("/onboarding");
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Unable to load workspaces.";
+
+        setError(message);
+        toast.error(message);
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    if (!tenantId) return;
+  if (!tenantId) return;
 
-    let active = true;
-
-    setLoading(true);
-    setError("");
-    setBookings([]);
-    setServices([]);
+  let active = true;
 
     Promise.all([
       apiRequest(`/api/bookings?tenantId=${tenantId}`),
@@ -171,6 +215,8 @@ export default function BookingsPage() {
 
   async function refreshBookings() {
     if (!tenantId) {
+      setLoading(true);
+      setError("");
       await loadWorkspaces();
       return;
     }
@@ -379,8 +425,19 @@ export default function BookingsPage() {
             <select
               value={tenantId ?? ""}
               disabled={saving || loading || modal !== null}
-              onChange={(e) => setTenantId(Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm font-medium outline-none"
+              onChange={(e) => {
+                const nextTenantId = Number(e.target.value);
+
+                if (nextTenantId === tenantId) return;
+
+                setLoading(true);
+                setError("");
+                setBookings([]);
+                setServices([]);
+                setModal(null);
+                setSelected(null);
+                setTenantId(nextTenantId);
+              }}              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm font-medium outline-none"
             >
               {workspaces.length === 0 && (
                 <option value="">No workspaces</option>
@@ -426,7 +483,21 @@ export default function BookingsPage() {
               Bookings
             </button>
           </nav>
-        </aside>
+
+          <div className="mt-8 border-t border-slate-200 pt-4">
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={loggingOut || saving}
+              className="flex w-full items-center gap-3 rounded-xl p-3 text-sm font-medium text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+            >
+              <LogOut size={19} />
+
+              {loggingOut ? "Signing out..." : "Sign out"}
+            </button>
+          </div>
+
+          </aside>
 
         {/* Main content */}
         <main className="w-full min-w-0 flex-1 overflow-hidden p-3 sm:p-6 lg:p-8">
