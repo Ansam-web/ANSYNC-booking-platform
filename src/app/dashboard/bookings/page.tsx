@@ -1,6 +1,11 @@
 
 "use client";
 
+import Link from "next/link";
+import {
+  CreditCard as BillingIcon,
+  Layers as PlansIcon,
+} from "lucide-react";
 import { useEffect, useState, useRef } from "react";
 import FullCalendar from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/daygrid";
@@ -482,6 +487,25 @@ export default function BookingsPage() {
               <List size={19} />
               Bookings
             </button>
+            {workspace?.role === "OWNER" && tenantId && (
+            <>
+              <Link
+                href={`/dashboard/pricing?tenantId=${tenantId}`}
+                className="flex items-center gap-3 rounded-xl p-3 text-sm font-medium text-slate-600 transition hover:bg-indigo-50 hover:text-[#5145cd]"
+              >
+                <PlansIcon size={19} />
+                Plans & Pricing
+              </Link>
+
+              <Link
+                href={`/dashboard/billing?tenantId=${tenantId}`}
+                className="flex items-center gap-3 rounded-xl p-3 text-sm font-medium text-slate-600 transition hover:bg-indigo-50 hover:text-[#5145cd]"
+              >
+                <BillingIcon size={19} />
+                Billing
+              </Link>
+            </>
+          )}
           </nav>
 
           <div className="mt-8 border-t border-slate-200 pt-4">

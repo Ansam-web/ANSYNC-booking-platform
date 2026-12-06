@@ -34,3 +34,29 @@ export function getMailEnv() {
     APP_URL: process.env.APP_URL,
   });
 }
+
+const stripeEnvSchema = z.object({
+  STRIPE_SECRET_KEY: z.string().startsWith("sk_test_"),
+  STRIPE_PRO_PRICE_ID: z.string().startsWith("price_"),
+  STRIPE_BUSINESS_PRICE_ID: z.string().startsWith("price_"),
+  APP_URL: z.url(),
+});
+
+const stripeWebhookEnvSchema = z.object({
+  STRIPE_WEBHOOK_SECRET: z.string().startsWith("whsec_"),
+});
+
+export function getStripeEnv() {
+  return stripeEnvSchema.parse({
+    STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
+    STRIPE_PRO_PRICE_ID: process.env.STRIPE_PRO_PRICE_ID,
+    STRIPE_BUSINESS_PRICE_ID: process.env.STRIPE_BUSINESS_PRICE_ID,
+    APP_URL: process.env.APP_URL,
+  });
+}
+
+export function getStripeWebhookEnv() {
+  return stripeWebhookEnvSchema.parse({
+    STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET,
+  });
+}

@@ -614,3 +614,243 @@ In the coming weeks, I plan to extend the platform according to the remaining in
 Full-Stack Developer Intern — Parallax Labs, Cohort 4
 
 GitHub: https://github.com/Ansam-web
+
+## Week 3 — Payments, Webhooks & Pricing UI
+
+During Week 3, I integrated Stripe Billing into ANSYNC to
+support workspace-level subscription management.
+
+### Implemented Features
+
+- Stripe Checkout for recurring monthly subscriptions.
+- Free, Pro and Business pricing plans.
+- Responsive side-by-side pricing cards.
+- Stripe Customer Portal integration.
+- Subscription upgrades and downgrades.
+- Prorated subscription payments.
+- Scheduled subscription cancellation.
+- Billing history and invoice PDF downloads.
+- Secure webhook signature verification.
+- Duplicate webhook protection.
+- Automatic frontend subscription synchronization.
+- Owner-only billing management and tenant isolation.
+
+### Subscription Plans
+
+| Plan | Monthly Price |
+|---|---:|
+| Free | $0 |
+| Pro | $19 |
+| Business | $49 |
+
+All prices are in USD. Subscriptions belong to workspaces.
+Plan-specific feature entitlement enforcement is outside
+the scope of this milestone.
+
+### Technologies Added
+
+- Stripe SDK
+- Stripe Checkout
+- Stripe Billing
+- Stripe Customer Portal
+- Stripe CLI
+- PostgreSQL billing tables and RLS policies
+
+### Database Setup
+
+After completing the previous database setup steps,
+apply the Week 3 billing schema before starting the application:
+
+    Get-Content database/week3-billing.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+
+### Billing Database Design
+
+| Table | Purpose |
+|---|---|
+| Subscription | Workspace plan, subscription status and Stripe references |
+| Invoice | Billing history, payment amounts and invoice links |
+| StripeWebhookEvent | Processed Stripe events for duplicate protection |
+
+### Stripe Configuration
+
+Create two recurring monthly products in Stripe Sandbox:
+
+- ANSYNC Pro: $19/month.
+- ANSYNC Business: $49/month.
+
+Add the following variables to the local .env file:
+
+    STRIPE_SECRET_KEY=sk_test_REPLACE_ME
+    STRIPE_PRO_PRICE_ID=price_REPLACE_ME
+    STRIPE_BUSINESS_PRICE_ID=price_REPLACE_ME
+    STRIPE_WEBHOOK_SECRET=whsec_REPLACE_ME
+    APP_URL=http://localhost:3000
+
+Use recurring Price IDs rather than Product IDs.
+Never commit real Stripe credentials or webhook secrets.
+
+### Customer Portal Configuration
+
+Enable the following features in Stripe Sandbox:
+
+- Payment method updates.
+- Invoice history and downloads.
+- Subscription cancellation.
+- Subscription plan switching.
+
+Add both paid ANSYNC products.
+
+Configure cancellation at the end of the billing period.
+Configure paid plan changes to apply immediately with
+prorated charges and credits and immediate invoicing.
+
+### Running Stripe Locally
+
+Install and authenticate Stripe CLI:
+
+    stripe login
+
+Start the webhook listener:
+
+    stripe listen --all-snapshot --forward-to localhost:3000/api/billing/webhook
+
+If Stripe CLI is not available on PATH, use the full path
+to stripe.exe.
+
+Copy the signing secret into STRIPE_WEBHOOK_SECRET
+in the local .env file.
+
+Keep the Stripe listener running in a separate terminal.
+
+Start the application:
+
+    npm run dev
+
+Windows PowerShell users can use:
+
+    npm.cmd run dev
+
+### Billing API Reference
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | /api/billing/subscription | Retrieve subscription state |
+| POST | /api/billing/checkout | Create or reuse Checkout session |
+| GET | /api/billing/invoices | Retrieve billing history |
+| POST | /api/billing/portal | Manage subscriptions |
+| POST | /api/billing/webhook | Receive signed Stripe events |
+
+Protected billing routes require an authenticated workspace OWNER.
+
+GET requests accept a tenantId query parameter.
+Checkout accepts tenantId and plan (PRO or BUSINESS).
+The portal accepts tenantId and action
+(MANAGE, PRO, BUSINESS or FREE).
+
+### Webhook Architecture
+
+Stripe is the source of truth for paid subscriptions.
+
+The webhook endpoint verifies incoming event signatures
+using the raw request body.
+
+Processed event IDs are stored in PostgreSQL within a
+transaction to prevent duplicate processing.
+
+Subscription information is synchronized with Stripe,
+and invoice records are inserted or updated using their
+unique Stripe identifiers.
+
+The frontend periodically retrieves updated subscription
+and invoice information from the backend.
+
+A successful Checkout redirect alone does not activate
+a paid subscription.
+
+### Billing Pages
+
+| Page | URL |
+|---|---|
+| Plans and Pricing | /dashboard/pricing |
+| Billing and Subscription | /dashboard/billing |
+
+The pricing page displays three responsive subscription
+cards with current plan indicators and management actions.
+
+The billing page displays subscription status, billing
+period, past invoices and invoice download links.
+
+### Security
+
+- Server-side OWNER membership verification.
+- Tenant-scoped database reads using PostgreSQL RLS.
+- Stripe webhook signature verification.
+- Transactional duplicate event protection.
+- Unique Stripe identifiers.
+- Server-side request validation.
+- Server-only Stripe credentials.
+- Stripe-hosted payment forms.
+
+### Testing Instructions
+
+1. Sign in as a workspace owner.
+2. Open the pricing page.
+3. Select Pro and complete Stripe Sandbox Checkout.
+4. Use test card 4242 4242 4242 4242 with a future expiry
+   date and test CVC.
+5. Verify the current subscription and billing history.
+6. Upgrade from Pro to Business.
+7. Verify the prorated payment and updated subscription.
+8. Downgrade from Business to Pro.
+9. Verify the synchronized subscription state.
+10. Test scheduled cancellation through Customer Portal.
+
+### Verification Results
+
+| Test | Result |
+|---|---|
+| Stripe Checkout | Passed |
+| Free to Pro activation | Passed |
+| Pro to Business upgrade | Passed |
+| Business to Pro downgrade | Passed |
+| Prorated payment | Passed |
+| Billing history | Passed |
+| Missing webhook signature | HTTP 400 |
+| Duplicate webhook replay | Passed |
+| Unauthenticated billing access | HTTP 401 |
+| ESLint | Passed |
+| TypeScript compilation | Passed |
+| Production build | Passed |
+
+Duplicate webhook testing returned HTTP 200 with
+duplicate: true for both replayed requests.
+The invoice count remained unchanged at three records.
+
+### Final Build Checks
+
+    npm run lint
+    npx tsc --noEmit
+    npm run build
+    git diff --check
+
+### Challenges and Lessons
+
+During Week 3, I worked through Stripe CLI configuration,
+secure webhook processing, subscription synchronization,
+duplicate event handling and Customer Portal integration.
+
+I also improved the pricing interface to make all three
+subscription plans easier to compare.
+
+This milestone helped me understand asynchronous payment
+events, subscription lifecycle management, payment security
+and frontend synchronization.
+
+### Current Limitations
+
+The current implementation uses Stripe Sandbox.
+No real payments are processed.
+
+Production deployment requires a separately reviewed
+live-mode configuration, HTTPS, secure credentials,
+registered webhook endpoints and monitoring.
