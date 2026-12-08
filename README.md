@@ -854,3 +854,153 @@ No real payments are processed.
 Production deployment requires a separately reviewed
 live-mode configuration, HTTPS, secure credentials,
 registered webhook endpoints and monitoring.
+
+## Week 4 — Real-Time Collaboration & Presence
+
+Booking details now include a shared notes editor. Workspace members can see
+who is viewing a booking, whether another member is typing, and the current
+save status without refreshing the page.
+
+### Architecture
+
+- Next.js continues to serve the existing dashboard and APIs on port 3000.
+- A separate Socket.IO process listens on port 3001 for local development.
+- The realtime server verifies the existing signed session cookie and checks
+  workspace membership before allowing access to a booking room.
+- Each room is identified by a tenant ID and booking ID. Presence, typing and
+  note updates are only broadcast within that room.
+- PostgreSQL stores note content and an integer version in `BookingNote`.
+  The composite foreign key and RLS policy preserve tenant isolation.
+- A save supplies the last version read by the editor; the database only
+  accepts the update if that version still matches. A stale save returns
+  the latest note and the UI lets the user review it without losing their draft.
+- Notes are saved after a short pause in typing. On network interruption,
+  the open editor retains its draft and Socket.IO reconnects. Rejoining loads
+  the latest stored version before the editor resumes saving.
+
+### Setup and running locally
+
+Keep the Week 1–3 environment variables and database setup. Install the
+updated dependencies:
+
+```powershell
+npm.cmd ci
+```
+
+Apply the Week 4 migration after the earlier database scripts:
+
+```powershell
+Get-Content database/week4-collaboration.sql | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+```
+
+Add these local settings to your existing `.env` (do not replace existing
+secrets). The application and realtime server must use the same hostname.
+
+```env
+REALTIME_PORT=3001
+NEXT_PUBLIC_REALTIME_URL=http://localhost:3001
+```
+
+Run each command in its own terminal:
+
+```powershell
+npm.cmd run dev
+```
+
+```powershell
+npm.cmd run realtime
+```
+
+The existing Stripe listener can still run separately for Week 3 billing.
+Open the application at `http://localhost:3000`, sign in, select a booking,
+and open its details.
+
+### Testing collaboration
+
+Use two browser profiles signed in as different members of the same workspace.
+If a second account does not belong to the workspace yet, a development database
+administrator can create the membership using the existing `Membership` table.
+Do not give access to unrelated accounts or workspaces.
+
+1. Open the same booking in both sessions and confirm that both initials appear.
+2. Type in one session and observe the typing indicator in the other.
+3. Pause typing and check that the other session receives the saved notes.
+4. Edit both drafts against the same version and verify that a stale draft
+   produces a conflict instead of replacing the saved text.
+5. Disconnect one session from the network, edit its draft, and reconnect.
+   If nobody changed the note, saving can continue; otherwise review the conflict.
+6. Open a different booking or workspace and verify that events are isolated.
+7. Restart the realtime server and confirm that saved notes are still present.
+
+### Automated checks
+
+```powershell
+npm.cmd run test:realtime
+npm.cmd run lint
+npx.cmd next typegen
+npx.cmd tsc --noEmit
+npm.cmd run build
+```
+
+The realtime test suite uses actual Socket.IO clients and an in-memory test
+store. It checks multi-user presence, typing, room-scoped broadcasting, stale
+and concurrent saves, reconnection snapshots, and rejection of unauthorized
+connections. The in-memory store does not replace testing the SQL migration,
+RLS policies or real browser sessions against PostgreSQL.
+
+### Current limitations
+
+The development realtime server runs as one process on the local machine;
+multi-instance production deployment would require a shared Socket.IO adapter,
+TLS and a same-site proxy configuration. Active connections recheck access
+periodically and before each save. Drafts remain in the open editor during a
+temporary outage; they are not persisted locally if the user closes the page.
+Whole-note optimistic concurrency is used rather than character-level merging.
+
+### Service management
+
+Workspace owners can create, edit and delete services through the Services
+page. Members can view the service catalogue. Services referenced by bookings
+cannot be deleted. The service API validates inputs and uses tenant-scoped
+queries. Before creating the first booking, add a service with a name and
+duration; description and price are optional.
+
+Apply the additional service migration:
+
+```powershell
+Get-Content database/services-management.sql -Raw | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+```
+
+### Week 3 feedback follow-up
+
+Checkout and webhook synchronization use a short-lived per-workspace
+database lease to serialize operations. Stripe requests run outside SQL
+transactions, and final writes verify the lease token. Webhook event claims
+and associated database writes remain atomic. A busy webhook returns an error
+for Stripe to retry; abandoned leases expire after 15 minutes.
+
+Apply this migration after the earlier billing migration:
+
+```powershell
+Get-Content database/billing-operation-lease.sql -Raw | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+```
+
+With PostgreSQL and the local Next.js development server running:
+
+```powershell
+node --test tests/billing-webhook.test.mjs
+```
+
+The integration test sends synthetic sandbox events to the local HTTP endpoint.
+It checks missing and invalid signatures, payload tampering, concurrent duplicate
+deliveries and replay using the real PostgreSQL event table. It does not create
+a Stripe customer, invoice or subscription or test a live payment.
+
+### Dependency Security Status
+
+The WebSocket dependency vulnerability was resolved by overriding ws to version 8.23.0 for engine.io-client.
+
+One high-severity npm audit finding remains in tar, a transitive dependency of Prisma through @mapbox/node-pre-gyp. A major-version upgrade is deferred until upstream compatibility is confirmed.
+
+This project is intended for local development and sandbox testing. The remaining vulnerability should be resolved before production deployment.
+

@@ -2,6 +2,7 @@
 "use client";
 
 import Link from "next/link";
+import BookingNotes from "../_components/booking-notes";
 import {
   CreditCard as BillingIcon,
   Layers as PlansIcon,
@@ -105,6 +106,7 @@ export default function BookingsPage() {
   const [serviceId, setServiceId] = useState("");
   const [startTime, setStartTime] = useState("");
 
+  const notesDirty = useRef(false);
   const requestKey = useRef("");
   const requestPayload = useRef("");
 
@@ -265,19 +267,26 @@ export default function BookingsPage() {
   }
 
   function openDetails(booking: Booking) {
+    notesDirty.current = false;
     setSelected(booking);
     setModal("details");
   }
 
+  function canLeaveNotes() {
+    return !notesDirty.current || window.confirm("You have unsaved notes. Leave and discard your draft?");
+  }
+
   function openEdit() {
-    if (!selected) return;
+    if (!selected || !canLeaveNotes()) return;
+    notesDirty.current = false;
 
     setStartTime(localDateTime(selected.startTime));
     setModal("edit");
   }
 
   function closeModal() {
-    if (saving) return;
+    if (saving || !canLeaveNotes()) return;
+    notesDirty.current = false;
 
     setModal(null);
     setSelected(null);
@@ -359,7 +368,7 @@ export default function BookingsPage() {
   }
 
   async function deleteBooking() {
-    if (!selected || !tenantId || saving) return;
+    if (!selected || !tenantId || saving || !canLeaveNotes()) return;
 
     if (!window.confirm("Are you sure you want to delete this booking?")) {
       return;
@@ -487,6 +496,15 @@ export default function BookingsPage() {
               <List size={19} />
               Bookings
             </button>
+            {tenantId && (
+              <Link
+                href={`/dashboard/services?tenantId=${tenantId}`}
+                className="flex items-center gap-3 rounded-xl p-3 text-sm font-medium text-slate-600 transition hover:bg-indigo-50 hover:text-[#5145cd]"
+              >
+                <List size={19} />
+                Services
+              </Link>
+            )}
             {workspace?.role === "OWNER" && tenantId && (
             <>
               <Link
@@ -747,7 +765,7 @@ export default function BookingsPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="booking-modal-title"
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
           >
             <div className="mb-6 flex items-center justify-between">
               <h3 id="booking-modal-title" className="text-xl font-bold">
@@ -799,6 +817,15 @@ export default function BookingsPage() {
                   </p>
                 </div>
 
+                {tenantId !== null && (
+                  <BookingNotes
+                    key={`${tenantId}:${selected.id}`}
+                    tenantId={tenantId}
+                    bookingId={selected.id}
+                    onDirtyChange={(dirty) => { notesDirty.current = dirty; }}
+                  />
+                )}
+
                 <div className="flex gap-3 pt-4">
                   <button
                     disabled={saving || selected.status === "CANCELLED"}
@@ -843,6 +870,21 @@ export default function BookingsPage() {
                         </option>
                       ))}
                     </select>
+                    {services.length === 0 && (
+                      <div className="mt-3 rounded-xl bg-indigo-50 p-3 text-sm text-indigo-800">
+                        {workspace?.role === "OWNER" && tenantId ? (
+                          <>
+                            No services yet.{" "}
+                            <Link href={`/dashboard/services?tenantId=${tenantId}`} className="font-semibold underline">
+                              Add your first service
+                            </Link>
+                            {" "}before creating a booking.
+                          </>
+                        ) : (
+                          "No services yet. Ask your workspace owner to add one."
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -868,7 +910,7 @@ export default function BookingsPage() {
 
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || (modal === "create" && services.length === 0)}
                   className="w-full rounded-xl bg-[#5145cd] p-3 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {saving

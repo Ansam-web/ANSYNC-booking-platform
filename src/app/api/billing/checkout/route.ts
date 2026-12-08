@@ -8,8 +8,9 @@ import {
 } from "@/lib/billing-auth";
 
 import {
-  withBillingTransaction,
-} from "@/lib/billing-admin-db";
+  BillingBusyError,
+  withBillingLease,
+} from "@/lib/billing-operation-lease";
 
 import { getStripe } from "@/lib/stripe";
 import { getStripeEnv } from "@/lib/env";
@@ -59,23 +60,14 @@ export async function POST(request: Request) {
     const stripe = getStripe();
     const priceId = getStripePriceId(plan);
 
-    const result = await withBillingTransaction(
-      async (client) => {
-        // Serialize checkout requests for this workspace
-        await client.query(
-          "SELECT pg_advisory_xact_lock($1::integer, $2::integer)",
-          [7242, tenantId]
-        );
-
-        const existing = await client.query(
-          `SELECT *
-           FROM "Subscription"
-           WHERE "tenantId" = $1
-           FOR UPDATE`,
-          [tenantId]
-        );
-
-        const subscription = existing.rows[0];
+    const result = await withBillingLease(tenantId, async (transaction) => {
+        const subscription = await transaction(async (client) => {
+          const existing = await client.query(
+            `SELECT * FROM "Subscription" WHERE "tenantId" = $1`,
+            [tenantId]
+          );
+          return existing.rows[0];
+        });
 
         if (!subscription) {
           throw new BillingAccessError(
@@ -103,12 +95,12 @@ export async function POST(request: Request) {
 
         // Create one Stripe customer per workspace
         if (!customerId) {
-          const tenantResult = await client.query(
+          const tenantResult = await transaction((client) => client.query(
             `SELECT "name"
              FROM "Tenant"
              WHERE "id" = $1`,
             [tenantId]
-          );
+          ));
 
           const tenant = tenantResult.rows[0];
 
@@ -120,6 +112,7 @@ export async function POST(request: Request) {
             );
           }
 
+          await transaction(async () => undefined);
           const customer = await stripe.customers.create(
             {
               name: tenant.name,
@@ -134,13 +127,13 @@ export async function POST(request: Request) {
 
           customerId = customer.id;
 
-          await client.query(
+          await transaction((client) => client.query(
             `UPDATE "Subscription"
              SET "stripeCustomerId" = $2,
                  "updatedAt" = NOW()
              WHERE "tenantId" = $1`,
             [tenantId, customerId]
-          );
+          ));
         }
 
         // Reuse an existing open checkout session
@@ -231,7 +224,7 @@ export async function POST(request: Request) {
             );
           }
 
-          await client.query(
+          await transaction((client) => client.query(
             `UPDATE "Subscription"
              SET "stripeCheckoutSessionId" = $2,
                  "checkoutExpiresAt" = $3,
@@ -244,7 +237,7 @@ export async function POST(request: Request) {
               new Date(openSession.expires_at * 1000),
               plan,
             ]
-          );
+          ));
 
           return {
             checkoutUrl: openSession.url,
@@ -252,6 +245,7 @@ export async function POST(request: Request) {
           };
         }
 
+        await transaction(async () => undefined);
         const appUrl = new URL(env.APP_URL).origin;
 
         const session =
@@ -297,7 +291,7 @@ export async function POST(request: Request) {
           throw new Error("Stripe checkout URL is missing.");
         }
 
-        await client.query(
+        await transaction((client) => client.query(
           `UPDATE "Subscription"
            SET "stripeCheckoutSessionId" = $2,
                "checkoutExpiresAt" = $3,
@@ -310,17 +304,22 @@ export async function POST(request: Request) {
             new Date(session.expires_at * 1000),
             plan,
           ]
-        );
+        ));
 
         return {
           checkoutUrl: session.url,
           reused: false,
         };
-      }
-    );
+    });
 
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof BillingBusyError) {
+      return NextResponse.json(
+        { error: { code: "BILLING_BUSY", message: error.message } },
+        { status: 409 }
+      );
+    }
     if (error instanceof BillingAccessError) {
       return NextResponse.json(
         {

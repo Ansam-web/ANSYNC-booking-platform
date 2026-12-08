@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { z } from "zod";
 import { db } from "@/prisma/db";
 import { withTenant } from "@/lib/tenant-db";
+import { mutateService } from "@/lib/service-management";
 import {
   sessionCookieName,
   verifySessionToken,
@@ -100,4 +101,8 @@ export async function GET(request: Request) {
       { status: 500 }
     );
   }
+}
+
+export async function POST(request: Request) {
+  return mutateService(request, "create");
 }

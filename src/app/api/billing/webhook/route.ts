@@ -7,6 +7,7 @@ import { getStripe } from "@/lib/stripe";
 import { getStripeWebhookEnv } from "@/lib/env";
 import { getPlanFromStripePrice } from "@/lib/stripe-plans";
 import { withBillingTransaction } from "@/lib/billing-admin-db";
+import { withBillingLease } from "@/lib/billing-operation-lease";
 
 export const runtime = "nodejs";
 
@@ -20,14 +21,8 @@ function getCustomerId(
     : customer.id;
 }
 
-async function syncSubscription(
-  client: PoolClient,
-  stripe: Stripe,
-  tenantId: number,
-  customerId: string
-) {
+async function fetchSubscriptions(stripe: Stripe, customerId: string) {
   const subscriptions: Stripe.Subscription[] = [];
-
   for await (const subscription of stripe.subscriptions.list({
     customer: customerId,
     status: "all",
@@ -35,7 +30,15 @@ async function syncSubscription(
   })) {
     subscriptions.push(subscription);
   }
+  return subscriptions;
+}
 
+async function syncSubscription(
+  client: PoolClient,
+  subscriptions: Stripe.Subscription[],
+  tenantId: number,
+  customerId: string
+) {
   const current = subscriptions.filter(
     (item) =>
       !["canceled", "incomplete_expired"].includes(item.status)
@@ -99,12 +102,10 @@ async function syncSubscription(
 
 async function syncInvoice(
   client: PoolClient,
-  stripe: Stripe,
+  invoice: Stripe.Invoice,
   tenantId: number,
-  customerId: string,
-  invoiceId: string
+  customerId: string
 ) {
-  const invoice = await stripe.invoices.retrieve(invoiceId);
 
   if (getCustomerId(invoice.customer) !== customerId) {
     throw new Error("Invoice customer mismatch.");
@@ -202,110 +203,123 @@ export async function POST(request: Request) {
   }
 
   try {
-    const result = await withBillingTransaction(
-      async (client) => {
-        const inserted = await client.query(
-          `INSERT INTO "StripeWebhookEvent" (
-             "stripeEventId",
-             "eventType"
-           )
-           VALUES ($1, $2)
-           ON CONFLICT ("stripeEventId")
-           DO NOTHING
-           RETURNING "stripeEventId"`,
-          [event.id, event.type]
-        );
+    // Avoid unnecessary calls for events that have already committed.
+    const duplicate = await withBillingTransaction(async (client) => {
+      const existing = await client.query(
+        'SELECT 1 FROM "StripeWebhookEvent" WHERE "stripeEventId" = $1',
+        [event.id]
+      );
+      return Boolean(existing.rowCount);
+    });
+    if (duplicate) {
+      return NextResponse.json({ received: true, duplicate: true });
+    }
 
-        if (inserted.rowCount === 0) {
-          return { duplicate: true };
-        }
+    let customerId: string | null = null;
+    let invoiceId: string | null = null;
 
-        let customerId: string | null = null;
-        let invoiceId: string | null = null;
+    switch (event.type) {
+      case "checkout.session.completed":
+      case "checkout.session.async_payment_succeeded":
+      case "checkout.session.async_payment_failed": {
+        const session =
+          event.data.object as Stripe.Checkout.Session;
 
-        switch (event.type) {
-          case "checkout.session.completed":
-          case "checkout.session.async_payment_succeeded":
-          case "checkout.session.async_payment_failed": {
-            const session =
-              event.data.object as Stripe.Checkout.Session;
+        if (session.mode !== "subscription") break;
 
-            if (session.mode !== "subscription") break;
-
-            customerId = getCustomerId(session.customer);
-            break;
-          }
-
-          case "customer.subscription.created":
-          case "customer.subscription.updated":
-          case "customer.subscription.deleted":
-          case "customer.subscription.paused":
-          case "customer.subscription.resumed": {
-            const subscription =
-              event.data.object as Stripe.Subscription;
-
-            customerId = getCustomerId(subscription.customer);
-            break;
-          }
-
-          case "invoice.finalized":
-          case "invoice.paid":
-          case "invoice.payment_failed":
-          case "invoice.updated":
-          case "invoice.voided":
-          case "invoice.marked_uncollectible": {
-            const invoice = event.data.object as Stripe.Invoice;
-
-            customerId = getCustomerId(invoice.customer);
-            invoiceId = invoice.id;
-            break;
-          }
-
-          default:
-            return { ignored: true };
-        }
-
-        if (!customerId) {
-          return { ignored: true };
-        }
-
-        // Resolve the tenant through a trusted database mapping.
-        const workspace = await client.query<{
-          tenantId: number;
-        }>(
-          `SELECT "tenantId"
-           FROM "Subscription"
-           WHERE "stripeCustomerId" = $1
-           FOR UPDATE`,
-          [customerId]
-        );
-
-        const tenant = workspace.rows[0];
-
-        if (!tenant) {
-          return { ignored: true };
-        }
-
-        await syncSubscription(
-          client,
-          stripe,
-          tenant.tenantId,
-          customerId
-        );
-
-        if (invoiceId) {
-          await syncInvoice(
-            client,
-            stripe,
-            tenant.tenantId,
-            customerId,
-            invoiceId
-          );
-        }
-
-        return { processed: true };
+        customerId = getCustomerId(session.customer);
+        break;
       }
+
+      case "customer.subscription.created":
+      case "customer.subscription.updated":
+      case "customer.subscription.deleted":
+      case "customer.subscription.paused":
+      case "customer.subscription.resumed": {
+        const subscription =
+          event.data.object as Stripe.Subscription;
+
+        customerId = getCustomerId(subscription.customer);
+        break;
+      }
+
+      case "invoice.finalized":
+      case "invoice.paid":
+      case "invoice.payment_failed":
+      case "invoice.updated":
+      case "invoice.voided":
+      case "invoice.marked_uncollectible": {
+        const invoice = event.data.object as Stripe.Invoice;
+
+        customerId = getCustomerId(invoice.customer);
+        invoiceId = invoice.id;
+        break;
+      }
+
+      default:
+        break;
+    }
+
+    // Keep the claim and every associated database write in one transaction.
+    // If processing fails, rollback also removes the event claim.
+    async function claim(client: PoolClient) {
+      const inserted = await client.query(
+        `INSERT INTO "StripeWebhookEvent" ("stripeEventId", "eventType")
+         VALUES ($1, $2)
+         ON CONFLICT ("stripeEventId") DO NOTHING
+         RETURNING "stripeEventId"`,
+        [event.id, event.type]
+      );
+      return inserted.rowCount === 1;
+    }
+
+    const ignore = () => withBillingTransaction(async (client) =>
+      await claim(client) ? { ignored: true } : { duplicate: true }
     );
+
+    const result = await (async () => {
+      if (!customerId) return ignore();
+      const trustedCustomerId = customerId;
+      const tenant = await withBillingTransaction(async (client) => {
+        const workspace = await client.query<{ tenantId: number }>(
+          'SELECT "tenantId" FROM "Subscription" WHERE "stripeCustomerId" = $1',
+          [trustedCustomerId]
+        );
+        return workspace.rows[0];
+      });
+      if (!tenant) return ignore();
+
+      return withBillingLease(tenant.tenantId, async (transaction) => {
+        const alreadyProcessed = await transaction(async (client) => {
+          const existing = await client.query(
+            'SELECT 1 FROM "StripeWebhookEvent" WHERE "stripeEventId" = $1',
+            [event.id]
+          );
+          return Boolean(existing.rowCount);
+        });
+        if (alreadyProcessed) return { duplicate: true };
+
+        // Network I/O runs outside all transactions. The shared lease
+        // serializes snapshots and checkout for this workspace.
+        const subscriptions = await fetchSubscriptions(stripe, trustedCustomerId);
+        const invoice = invoiceId ? await stripe.invoices.retrieve(invoiceId) : null;
+
+        return transaction(async (client) => {
+          if (!(await claim(client))) return { duplicate: true };
+          const mapping = await client.query(
+            'SELECT 1 FROM "Subscription" WHERE "tenantId" = $1 AND "stripeCustomerId" = $2 FOR UPDATE',
+            [tenant.tenantId, trustedCustomerId]
+          );
+          if (mapping.rowCount !== 1) throw new Error("Billing customer mapping changed.");
+
+          await syncSubscription(client, subscriptions, tenant.tenantId, trustedCustomerId);
+          if (invoice) {
+            await syncInvoice(client, invoice, tenant.tenantId, trustedCustomerId);
+          }
+          return { processed: true };
+        });
+      });
+    })();
 
     return NextResponse.json({
       received: true,
