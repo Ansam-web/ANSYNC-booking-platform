@@ -1003,4 +1003,3 @@ The WebSocket dependency vulnerability was resolved by overriding ws to version 
 One high-severity npm audit finding remains in tar, a transitive dependency of Prisma through @mapbox/node-pre-gyp. A major-version upgrade is deferred until upstream compatibility is confirmed.
 
 This project is intended for local development and sandbox testing. The remaining vulnerability should be resolved before production deployment.
-
