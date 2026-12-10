@@ -2,6 +2,7 @@
 "use client";
 
 import Link from "next/link";
+import type { Settings, SettingsResult } from "@/lib/settings-cache.mjs";
 import BookingNotes from "../_components/booking-notes";
 import {
   CreditCard as BillingIcon,
@@ -26,6 +27,7 @@ import {
   Trash2,
   Building2,
   LogOut,
+  Settings as SettingsIcon,
 } from "lucide-react";
 
 type Workspace = {
@@ -91,6 +93,11 @@ export default function BookingsPage() {
   const [tenantId, setTenantId] = useState<number | null>(null);
   const [services, setServices] = useState<Service[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
+  const [calendarSettings, setCalendarSettings] = useState<{ tenantId: number; data: SettingsResult | null } | null>(null);
+  const activeSettings = calendarSettings?.tenantId === tenantId ? calendarSettings?.data : null;
+  const preferences: Settings = activeSettings?.settings ?? {
+    calendarView: "dayGridMonth", firstDay: 0, showWeekends: true,
+  };
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -143,7 +150,8 @@ export default function BookingsPage() {
       setWorkspaces(data.workspaces);
 
       if (data.workspaces.length > 0) {
-        setTenantId(data.workspaces[0].id);
+        const requested = Number(new URLSearchParams(window.location.search).get("tenantId"));
+        setTenantId(data.workspaces.find((item: Workspace) => item.id === requested)?.id ?? data.workspaces[0].id);
       } else {
         window.location.replace("/onboarding");
       }
@@ -167,7 +175,8 @@ export default function BookingsPage() {
       setWorkspaces(data.workspaces);
 
         if (data.workspaces.length > 0) {
-          setTenantId(data.workspaces[0].id);
+          const requested = Number(new URLSearchParams(window.location.search).get("tenantId"));
+          setTenantId(data.workspaces.find((item: Workspace) => item.id === requested)?.id ?? data.workspaces[0].id);
         } else {
           window.location.replace("/onboarding");
         }
@@ -198,12 +207,14 @@ export default function BookingsPage() {
     Promise.all([
       apiRequest(`/api/bookings?tenantId=${tenantId}`),
       apiRequest(`/api/services?tenantId=${tenantId}`),
+      apiRequest(`/api/settings?tenantId=${tenantId}`, { cache: "no-store" }).catch(() => null),
     ])
-      .then(([bookingData, serviceData]) => {
+      .then(([bookingData, serviceData, settingsData]) => {
         if (!active) return;
 
         setBookings(bookingData.bookings);
         setServices(serviceData.services);
+        setCalendarSettings({ tenantId, data: settingsData });
       })
       .catch((err) => {
         if (!active) return;
@@ -232,13 +243,15 @@ export default function BookingsPage() {
     setError("");
 
     try {
-      const [bookingData, serviceData] = await Promise.all([
+      const [bookingData, serviceData, settingsData] = await Promise.all([
         apiRequest(`/api/bookings?tenantId=${tenantId}`),
         apiRequest(`/api/services?tenantId=${tenantId}`),
+        apiRequest(`/api/settings?tenantId=${tenantId}`, { cache: "no-store" }).catch(() => null),
       ]);
 
       setBookings(bookingData.bookings);
       setServices(serviceData.services);
+      setCalendarSettings({ tenantId, data: settingsData });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Unable to load bookings.";
@@ -505,6 +518,11 @@ export default function BookingsPage() {
                 Services
               </Link>
             )}
+            {tenantId && (
+              <Link href={`/dashboard/settings?tenantId=${tenantId}`} className="flex items-center gap-3 rounded-xl p-3 text-sm font-medium text-slate-600 transition hover:bg-indigo-50 hover:text-[#5145cd]">
+                <SettingsIcon size={19} /> Settings
+              </Link>
+            )}
             {workspace?.role === "OWNER" && tenantId && (
             <>
               <Link
@@ -652,6 +670,12 @@ export default function BookingsPage() {
               </div>
             </div>
 
+            {!loading && !error && activeSettings?.cacheStatus === "BYPASS" && (
+              <p role="status" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Redis unavailable — calendar preferences loaded from PostgreSQL.</p>
+            )}
+            {!loading && !error && !activeSettings && (
+              <p role="status" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Settings could not be loaded. Using default calendar preferences; refresh to retry.</p>
+            )}
             {error ? (
               <div className="rounded-xl bg-red-50 p-5 text-red-700">
                 <p>{error}</p>
@@ -675,7 +699,10 @@ export default function BookingsPage() {
                       timeGridPlugin,
                       interactionPlugin,
                     ]}
-                    initialView="dayGridMonth"
+                    key={`${tenantId}:${activeSettings?.revision ?? "default"}`}
+                    initialView={preferences.calendarView}
+                    firstDay={preferences.firstDay}
+                    weekends={preferences.showWeekends}
                     headerToolbar={{
                       left: "prev,next today",
                       center: "title",

@@ -9,7 +9,10 @@
     "lint": "eslint",
     "contract:emit": "prisma contract emit",
     "realtime": "node realtime/server.mjs",
-    "test:realtime": "node --test tests/realtime.test.mjs"
+    "test:realtime": "node --test tests/realtime.test.mjs",
+    "test:settings": "node --test tests/settings-cache.test.mjs",
+    "test:settings:integration": "node --test tests/settings-integration.test.mjs",
+    "test:settings:api": "node --test tests/settings-api.test.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",
@@ -28,6 +31,7 @@
     "pg": "^8.23.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
+    "redis": "6.4.0",
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
     "sonner": "^2.0.8",
@@ -53,6 +57,9 @@
   "overrides": {
     "engine.io-client": {
       "ws": "8.23.0"
+    },
+    "@mapbox/node-pre-gyp": {
+      "tar": "8.1.7"
     }
   }
 }

@@ -998,8 +998,148 @@ a Stripe customer, invoice or subscription or test a live payment.
 
 ### Dependency Security Status
 
-The WebSocket dependency vulnerability was resolved by overriding ws to version 8.23.0 for engine.io-client.
+The previously reported high-severity vulnerability in the transitive `tar` dependency was resolved in Week 5 using a targeted npm override to version 8.1.7, while preserving the existing Prisma version. Full and production dependency audits reported zero known vulnerabilities after the update. Compatibility was verified through automated tests and a successful production build. Node.js 22 or later is required for this override.
 
-One high-severity npm audit finding remains in tar, a transitive dependency of Prisma through @mapbox/node-pre-gyp. A major-version upgrade is deferred until upstream compatibility is confirmed.
+## Week 5 — Advanced caching (Redis) & workspace settings
 
-This project is intended for local development and sandbox testing. The remaining vulnerability should be resolved before production deployment.
+Week 5 builds on v0.4.0 without replacing booking, billing or realtime collaboration.
+Workspace owners can configure the default calendar view (month/week/day), the
+first day of the week (Sunday/Monday/Saturday), and whether weekends are visible.
+Members may read settings but cannot change them. Settings are shared by a
+workspace and applied to the booking calendar.
+
+### Local setup (PowerShell)
+
+From the repository root, with the existing Week 1–4 database intact:
+
+```powershell
+npm ci
+docker compose up -d postgres redis
+docker compose ps
+docker exec ansync-redis redis-cli ping
+Get-Content database/week5-settings.sql -Raw | docker exec -i ansync-postgres psql -X -v ON_ERROR_STOP=1 -U ansync -d ansync_db
+```
+
+Expect `PONG` from Redis and `COMMIT` from SQL. Add these lines to your **existing**
+private `.env` (do not replace it or commit credentials):
+
+```dotenv
+REDIS_URL=redis://127.0.0.1:6379
+REDIS_SETTINGS_NAMESPACE=ansync:local
+```
+
+Restart `npm run dev` after changing environment variables. Run
+`npm run realtime` in a second terminal to keep Week 4 collaboration available.
+Open the bookings dashboard, select a workspace, then choose **Settings**.
+Default preferences work even for tenants created before this migration.
+
+### Architecture and cache coherence
+
+- `TenantSettings` is an RLS-protected PostgreSQL table with a primary key on
+  tenantId, validated settings, a database-generated UUID revision and update
+  timestamp. The restricted ansync_app role can only select/insert/update its
+  current tenant. The existing authenticated membership check precedes cache
+  access; owner-only PATCH is enforced at the API, not merely in the UI.
+- Cache-aside reads first fetch the current revision using an indexed DB lookup.
+  Redis stores the corresponding settings snapshot under
+  `<namespace>:settings:v1:<tenantId>:<revision>` for 300 seconds. Hits avoid loading
+  the full settings row; misses read PostgreSQL and populate Redis. Tenants
+  without a settings row use an immutable default snapshot.
+- Writes use an optimistic revision comparison (409 if another editor won),
+  commit to PostgreSQL, then delete the old cache key and prime the new key.
+  The database trigger rotates the revision even for direct SQL updates. If
+  invalidation fails, delayed requests refill an older key, or Redis recovers
+  after an outage, subsequent reads still select only the latest DB revision.
+  Old keys expire after five minutes. Redis is not a source of truth.
+- Redis has 250 ms connect/command deadlines, no offline command queue, and a
+  two-second retry cooldown after connection/command failures. Redis outages
+  degrade to PostgreSQL on both reads and writes; DB errors are reported rather
+  than masked by stale cache. Invalid cache payloads are discarded and repaired.
+- Settings responses use private/no-store HTTP caching. Browser state displays
+  the outcome of the last successful operation, not a live health probe.
+  The settings UI shows loading, dirty, saving, saved, errors, conflicts, and
+  cache hit/miss/refreshed/fallback; the booking calendar uses real stored
+  preferences during Redis outages, and safe defaults if its settings request
+  fails for another reason.
+
+### API
+
+| Method | Route | Access |
+| --- | --- | --- |
+| GET | /api/settings?tenantId=ID | Authenticated workspace member |
+| PATCH | /api/settings?tenantId=ID | Workspace owner |
+
+GET returns `settings`, `revision`, `updatedAt`, and `cacheStatus`.
+PATCH accepts the full settings object and the revision the user edited:
+
+```json
+{
+  "settings": {
+    "calendarView": "timeGridWeek",
+    "firstDay": 1,
+    "showWeekends": false
+  },
+  "expectedRevision": "default"
+}
+```
+
+Use the actual revision returned by GET; "default" is only for a workspace
+without a persisted row. Valid status values are HIT, MISS, REFRESHED and
+BYPASS. A BYPASS status is a successful database operation, not a save failure.
+Unauthenticated requests return 401, nonmembers/unauthorized writers 403,
+invalid input 400 and concurrent stale edits 409.
+
+### Verification
+
+```powershell
+npm run test:settings
+npm run test:settings:integration
+npm run test:settings:api
+npm run test:realtime
+node --test tests/billing-webhook.test.mjs
+npm run lint
+npx next typegen
+npx tsc --noEmit
+npm run build
+```
+
+The unit tests exercise cache hits/misses, TTL, invalidation, isolation,
+concurrent writes, delayed fills, malformed cached data, outage/recovery,
+validation, DB errors and a silent TCP server timeout. The integration test
+requires the local dev database with the Week 5 SQL applied, Redis, and the
+three connection URLs in .env. It creates and removes two uniquely named
+temporary workspaces and their test cache namespace. Never run against
+production. The HTTP acceptance test needs the local app running and checks
+401/403/400/409 responses, owner/member permissions, no-store headers and the
+settings page. It uses unique temporary test records; cache keys expire via TTL.
+The integration test simulates Redis unavailability while old keys
+remain in the real Redis instance; the following manual steps also test an
+actual server shutdown.
+
+Manual UI acceptance checklist:
+
+1. Open Settings in a workspace; refresh and observe Cache hit.
+2. Change default calendar view to Week, first day to Monday and hide weekends.
+   Save, observe Cache refreshed and saved status, and return to Bookings.
+   The calendar applies the saved preferences.
+3. Switch workspaces; verify settings remain tenant-specific. Sign in as a
+   member: controls are read-only. Try unauthorized tenant access or PATCH;
+   verify 403 (unauthenticated requests must return 401).
+4. Open two tabs at the same revision. Save in the first, then edit/save in
+   the second. The second shows a conflict; refresh before editing again.
+5. Stop Redis: `docker compose stop redis`. Refresh Settings, change a value,
+   save, and reopen Bookings. Expect Database fallback and the latest saved
+   settings, with no Redis dependency blocking the UI.
+6. Restart Redis: `docker compose start redis`. Wait at least two seconds,
+   refresh Settings twice, and verify the new revision is served; the next
+   successful refresh is a Cache hit.
+7. Repeat booking CRUD, services management, realtime notes and billing
+   sandbox checks from the prior milestones.
+
+Development Redis is bound to loopback only and is disposable. Production
+requires a private/authenticated Redis connection (TLS where appropriate),
+a unique environment namespace, protected secrets, health monitoring and the
+existing production security review. The per-read indexed PostgreSQL revision
+lookup is intentional: correctness takes priority over fully eliminating DB
+access. Apply the checked-in SQL migration explicitly; the generated Prisma
+contract for earlier milestones is unchanged.
