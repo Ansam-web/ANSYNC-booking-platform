@@ -477,7 +477,7 @@ function BillingContent({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-3 xl:gap-6">
+              <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3 xl:gap-6">
                 {planOrder.map((plan) => {
                   const details = data.plans[plan];
                   const current = subscription.plan === plan;

@@ -607,9 +607,9 @@ export default function BookingsPage() {
             ].map((stat) => (
               <div
                 key={stat.label}
-                className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:rounded-2xl sm:p-5"              >
+                className="min-w-0 rounded-xl border border-slate-200 bg-white p-2 shadow-sm sm:rounded-2xl sm:p-5"              >
                 <div className="flex items-center justify-between">
-                  <p className="text-[11px] font-medium text-slate-500 sm:text-sm">
+                  <p className="min-h-8 text-[11px] font-medium text-slate-500 sm:min-h-0 sm:text-sm">
                     {stat.label}
                   </p>
 
@@ -618,7 +618,7 @@ export default function BookingsPage() {
                   </div>
                 </div>
 
-                <p className="mt-3 text-3xl font-bold">
+                <p className="mt-2 text-xl font-bold sm:mt-3 sm:text-3xl">
                   {stat.value}
                 </p>
               </div>
@@ -676,6 +676,18 @@ export default function BookingsPage() {
             {!loading && !error && !activeSettings && (
               <p role="status" className="mb-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Settings could not be loaded. Using default calendar preferences; refresh to retry.</p>
             )}
+            {!loading && !error && tenantId && bookings.length === 0 && (
+              <div className="mb-4 rounded-xl border border-indigo-100 bg-indigo-50 p-5 text-center">
+                <CalendarDays size={28} className="mx-auto mb-2 text-[#5145cd]" aria-hidden="true" />
+                <h3 className="font-semibold">No bookings yet</h3>
+                <p className="mt-1 text-sm text-slate-600">{services.length ? "Create your first booking to start managing your calendar." : "Add a service before scheduling a booking."}</p>
+                {services.length > 0 ? (
+                  <button type="button" onClick={() => openCreate()} disabled={saving} className="mt-3 rounded-lg bg-[#5145cd] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Create first booking</button>
+                ) : (
+                  <Link href={`/dashboard/services?tenantId=${tenantId}`} className="mt-3 inline-block rounded-lg bg-white px-4 py-2 text-sm font-semibold text-[#5145cd]">View services</Link>
+                )}
+              </div>
+            )}
             {error ? (
               <div className="rounded-xl bg-red-50 p-5 text-red-700">
                 <p>{error}</p>
@@ -726,9 +738,7 @@ export default function BookingsPage() {
             ) : (
               <div className="overflow-x-auto">
                 {bookings.length === 0 ? (
-                  <p className="py-16 text-center text-slate-500">
-                    No bookings yet.
-                  </p>
+                  null
                 ) : (
                   <table className="w-full min-w-[600px] text-left text-sm">
                     <thead className="bg-slate-50 text-slate-500">
@@ -853,7 +863,7 @@ export default function BookingsPage() {
                   />
                 )}
 
-                <div className="flex gap-3 pt-4">
+                <div className="flex flex-col gap-3 pt-4 sm:flex-row">
                   <button
                     disabled={saving || selected.status === "CANCELLED"}
                     onClick={openEdit}

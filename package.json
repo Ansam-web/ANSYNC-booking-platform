@@ -5,14 +5,19 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node scripts/start-standalone.mjs",
     "lint": "eslint",
     "contract:emit": "prisma contract emit",
     "realtime": "node realtime/server.mjs",
     "test:realtime": "node --test tests/realtime.test.mjs",
     "test:settings": "node --test tests/settings-cache.test.mjs",
     "test:settings:integration": "node --test tests/settings-integration.test.mjs",
-    "test:settings:api": "node --test tests/settings-api.test.mjs"
+    "test:settings:api": "node --test tests/settings-api.test.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "test:migration": "node --test tests/migration-online.test.mjs",
+    "test:health": "node --test tests/health.test.mjs",
+    "test:health:integration": "node --test tests/health-integration.test.mjs",
+    "test:unit": "node --test tests/settings-cache.test.mjs tests/realtime.test.mjs tests/health.test.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",

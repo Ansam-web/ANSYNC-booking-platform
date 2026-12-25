@@ -15,7 +15,7 @@ const http = createServer((request, response) => {
   response.end(request.url === "/health" ? "OK" : "Not found");
 });
 const io = attachNotesServer(http, { store, origin });
-http.listen(port, "127.0.0.1", () => console.log(`ANSYNC realtime: http://localhost:${port}`));
+http.listen(port, process.env.REALTIME_HOST ?? "127.0.0.1", () => console.log(`ANSYNC realtime: http://localhost:${port}`));
 
 async function shutdown() {
   await io.close();
