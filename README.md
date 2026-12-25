@@ -1,5 +1,7 @@
 # ANSYNC — Multi-Tenant Booking Platform
 
+> **Final Week 6 setup:** see [Migrations, Docker & Polish](#week-6--migrations-docker--polish) for the complete containerized stack, online migration, health endpoints and final tests.
+
 ANSYNC is a booking platform I'm building as part of my **6-week Full-Stack Developer Internship at Parallax Labs (Cohort 4)**.
 
 The idea behind ANSYNC is to create one application that different businesses can use to manage their bookings, while keeping each business's data separate.
@@ -20,7 +22,7 @@ These are the main technologies I'm using:
 | Tailwind CSS | To build responsive interfaces |
 | PostgreSQL 16 | To store users, organizations, services, and bookings |
 | Prisma ORM 8 (release candidate) | To define the database models and work with PostgreSQL |
-| Docker Compose | To run PostgreSQL locally |
+| Docker Compose | To run the full stack locally |
 | Zod | To validate incoming data |
 | bcryptjs | To hash user passwords before saving them |
 | JOSE | To create and verify signed session tokens |
@@ -329,7 +331,7 @@ For Gmail SMTP, enable two-step verification and create an App Password if your 
 ### Step 4 — Start PostgreSQL
 
 ```bash
-docker compose up -d
+docker compose up -d postgres redis
 ```
 
 ### Step 5 — Set Up the Database
@@ -1143,3 +1145,234 @@ existing production security review. The per-read indexed PostgreSQL revision
 lookup is intentional: correctness takes priority over fully eliminating DB
 access. Apply the checked-in SQL migration explicitly; the generated Prisma
 contract for earlier milestones is unchanged.
+
+## Week 6 — Migrations, Docker & Polish
+
+**Goal:** finish a reproducible production-build deployment while retaining the
+multi-tenant booking, authentication, Stripe sandbox, collaboration and settings
+features developed in Weeks 1–5.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  B[Browser] -->|"HTTP :3000"| A["Next.js (standalone)<br/>Frontend + REST API"]
+  B <-->|"Socket.IO :3001"| S["Realtime collaboration"]
+  A -->|"Admin queries + restricted tenant role / RLS"| P[("PostgreSQL 16")]
+  S -->|"Authorize and save versioned notes"| P
+  A -->|"Versioned settings cache (optional)"| R[("Redis 7")]
+  A -->|"Sandbox billing and email"| E[Stripe / SMTP]
+  M["One-shot database migration"] --> P
+```
+
+The frontend and backend API share a production Next.js process. Socket.IO runs
+separately. PostgreSQL is authoritative; Redis accelerates settings reads without
+becoming a source of truth. The migration service must finish successfully before
+the web and collaboration containers start.
+
+### Full stack with Docker Compose (Windows / PowerShell)
+
+1. Install Docker Desktop and start its Linux engine. Use Node.js 24 for local
+   verification (the container also uses Node.js 24).
+2. From the repository root, keep your existing `.env` from Week 5; for a new
+   installation only, run `Copy-Item .env.example .env`. Set a random session
+   secret (at least 32 characters), a real restricted-role password (URL-encode
+   special characters in connection URLs), and the applicable sandbox Stripe and
+   SMTP settings. Use `APP_URL=http://localhost:3000` and
+   `NEXT_PUBLIC_REALTIME_URL=http://localhost:3001` for this local demo.
+   Existing PostgreSQL credentials must match the Compose service. Do not commit
+   the real environment file.
+3. Stop any host-run Next.js and realtime processes on ports 3000 and 3001. Then:
+
+```powershell
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps -a
+docker compose logs migrate
+```
+
+The migration container exits with code 0 on success; this is expected. The
+web, realtime, database and cache services stay running. Open
+[http://localhost:3000](http://localhost:3000). If a service fails, examine
+`docker compose logs app realtime migrate`. The existing named PostgreSQL volume
+is preserved. **Do not run `docker compose down -v`** unless you deliberately
+intend to permanently delete the local database.
+
+The startup wrapper translates loopback database/Redis URLs into Compose
+service names inside containers. Browser-facing URLs remain localhost.
+The Dockerfile uses separate build and runtime stages, installs locked
+dependencies, runs the optimized standalone Next.js build and uses non-root
+application/worker containers. It excludes real environment files from the
+build context. The existing local-development PostgreSQL password and
+loopback-published ports are retained for compatibility. Public hosting would
+require TLS, secret management, non-public database/cache ports and the
+realtime scaling work described earlier. This is a locally containerized
+production build, not a public deployment.
+
+For host-side development, run only the infrastructure:
+
+```powershell
+docker compose stop app realtime
+docker compose up -d postgres redis
+npm ci
+npm run db:migrate
+npm run realtime
+# In a second terminal:
+npm run dev
+```
+
+### Online migration
+
+The existing overlap queries for booking creation and updates filter by workspace,
+service, time range and non-cancelled status. Week 6 adds a partial B-tree index:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS booking_active_overlap_v6_idx
+ON public."Booking" ("tenantId", "serviceId", "startTime", "endTime")
+WHERE status <> 'CANCELLED';
+```
+
+No columns or rows are removed or rewritten, and the existing API/contract
+works both before and after the index. PostgreSQL concurrent index creation
+allows ordinary reads and writes while building the index. Run it outside an
+explicit transaction. The runner serializes competing migration runners with a
+separate session advisory lock, bounds lock/statement waits, detects a conflicting
+index definition, and repairs an invalid index left by an interrupted build on
+retry. It verifies validity and readiness before reporting success. If a build
+fails due to contention, investigate the lock holder and rerun; do not kill
+application transactions or remove existing data automatically.
+
+`npm run db:migrate` initializes a **completely empty** database atomically with
+the Week 1 contract-shaped schema, existing Week 1–5 migrations and restricted
+tenant role. On an already initialized Week 5 database, it skips legacy DDL
+and applies only the online index. Partially initialized databases are rejected
+rather than guessing which migrations may be safely applied.
+
+Run the repeatable 100k-row acceptance test with local PostgreSQL and configured
+`.env` (the admin role needs CREATE DATABASE privileges):
+
+```powershell
+npm ci
+npm run db:migrate
+npm run test:migration
+```
+
+The test creates a uniquely named disposable database in the local cluster,
+uses two tenants, seeds exactly 100,000 bookings, holds a normal writer transaction
+open to observe CREATE INDEX CONCURRENTLY, and confirms successful tenant reads
+and committed writes **while the build is in progress**. It checks RLS isolation,
+unchanged row count and fingerprint, valid index and rerun behavior, then drops
+only that test database. Seeded rows are never inserted into the actual ANSYNC
+database. Migration timing is environment-specific; this test does not establish
+a production uptime SLA.
+
+### Health endpoints
+
+| Endpoint | Behaviour |
+| --- | --- |
+| `GET /api/health/live` | HTTP 200 when the web process responds. |
+| `GET /api/health/ready` | HTTP 200 when both DB connections and required schema/RLS are usable; HTTP 503 otherwise. |
+| `GET /api/health` | Same dependency report as readiness. |
+| `GET http://localhost:3001/health` | Realtime HTTP liveness. |
+
+The JSON readiness response distinguishes healthy, degraded and unavailable.
+Redis and realtime outages are reported as degraded while core PostgreSQL-backed
+features remain available. Checks are bounded, uncached and do not reveal
+connection strings, credentials, SQL errors or stack traces. Docker healthchecks
+probe the web readiness and realtime liveness endpoints.
+
+```powershell
+Invoke-RestMethod http://localhost:3000/api/health
+Invoke-RestMethod http://localhost:3000/api/health/live
+Invoke-RestMethod http://localhost:3000/api/health/ready
+Invoke-WebRequest http://localhost:3001/health
+```
+
+### UI and production build
+
+- Custom Next.js 404, route-error and root-error screens use the ANSYNC visual
+  style, with a return link and retry action for failures. Error boundaries do not
+  show raw server details; a streamed error boundary may not change the HTTP
+  status after a response has started.
+- Empty calendar/list states now guide users to create a booking or add a service.
+  The existing service and invoice empty states are retained.
+- Calendar toolbar, dashboard navigation, cards, service editor and pricing layout
+  accommodate narrow viewports. Wide booking/invoice tables scroll within their
+  containers rather than expanding the page.
+- Next.js standalone output, multi-stage Docker build, static asset copying,
+  removal of external build-time font downloads and ANSYNC metadata are included.
+  FullCalendar, Socket.IO and Prisma integration are preserved.
+
+For a host-side production build, stop the Compose app first:
+
+```powershell
+npm run build
+npm run start
+```
+
+The start command serves standalone output plus the static and public assets.
+It requires the same runtime `.env` as development.
+
+### Final verification checklist
+
+```powershell
+npm run lint
+npm run test:unit
+npm run test:migration
+# With all Compose services healthy:
+npm run test:health:integration
+npm run test:settings:integration
+npm run test:settings:api
+node --test tests/billing-webhook.test.mjs
+```
+
+Manual browser checks: visit login, registration and password recovery; create and
+sign into a workspace; verify the bookings calendar/list, service management,
+settings, billing and pricing at 320 px, 375 px, 768 px and 1440 px. Try an unknown
+route and the empty states. Check keyboard access and note collaboration from two
+signed-in windows. Stripe integration tests send synthetic signed events; complete
+a real sandbox Checkout session separately if verifying payment flow.
+
+For the final internship handoff, record Compose service health, the migration
+test output and responsive screenshots, then create the final GitHub release.
+Complete the mandatory Parallax Labs exit survey to unlock final submission.
+
+### Verification record — December 25, 2026
+
+The Week 6 patch was verified using Node.js 24, PostgreSQL 16.16, Redis 6.2.14
+and a locally served production standalone build. The Compose configuration
+targets PostgreSQL 16 and Redis 7.
+
+| Verification | Result |
+| --- | --- |
+| Production build, TypeScript and lint | Passed |
+| Realtime, settings cache and health unit tests | 18 passed |
+| Online migration — PostgreSQL | 100,000 rows before and after; 6 successful read/write transactions during the final measured build; valid index; tenant isolation and repeat run passed |
+| Example migration timing | 293 ms for the measured online index build, excluding data seeding; peak concurrent probe 52 ms on that run |
+| Settings real PostgreSQL/Redis integration and HTTP authorization | Passed |
+| Stripe synthetic signed webhook regression | 4 tests passed |
+| Standalone HTTP health, custom 404 and induced server error boundary | Passed |
+| Actual dependency outages | Redis stopped: readiness 200 (degraded); PostgreSQL stopped: readiness 503 (unavailable), liveness still 200 |
+| Responsive browser audit | 10 routes × 4 widths (320, 375, 768, 1440 px); no document-level horizontal overflow or uncaught client exceptions in the audit |
+| Registration, login, workspace, service and booking idempotency smoke | Passed |
+
+Docker Compose service definitions were checked as YAML; the actual Docker engine
+was unavailable in the verification environment. Run the Compose build and
+health checks on Docker Desktop before submitting the final deliverable. The
+database/Redis/Node verification above used local processes, not Docker
+containers. No live Stripe payments or SMTP deliveries were attempted.
+
+### Final Docker Desktop Verification
+
+- All four runtime containers are healthy.
+- Migration container completed with exit code 0.
+- Migration test: 100,000/100,000 bookings preserved.
+- Online migration duration: 355 ms.
+- Successful concurrent read/write transactions: 4.
+- Maximum probe duration: 80 ms.
+- Index validity and tenant isolation: verified.
+- Migration rerun: already applied.
+- Automated tests: 26 passed, 0 failed.
+- Production build: successful.
+- ESLint: passed.
+

@@ -148,7 +148,7 @@ export default function ServicesPanel({ tenantId, workspaceName, owner, initialS
                     <span className="flex items-center gap-1 text-slate-600"><Clock size={16} /> {service.duration} min</span>
                     <span className="font-semibold text-[#5145cd]">{service.price === null ? "Price not set" : service.price.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>
                   </div>
-                  {owner && <div className="flex gap-2 border-t border-slate-100 pt-4">
+                  {owner && <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
                     <button type="button" disabled={saving} onClick={() => openEditor(service)} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-50 p-2 text-sm font-semibold text-[#5145cd] disabled:opacity-50"><Pencil size={16} /> Edit</button>
                     <button type="button" disabled={saving} onClick={() => void deleteService(service)} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-red-50 p-2 text-sm font-semibold text-red-600 disabled:opacity-50"><Trash2 size={16} /> Delete</button>
                   </div>}
@@ -173,7 +173,7 @@ export default function ServicesPanel({ tenantId, workspaceName, owner, initialS
               <label className="block text-sm font-medium">Description (optional)
                 <textarea rows={3} maxLength={2000} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} className={`mt-2 ${fieldClass}`} />
               </label>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="block text-sm font-medium">Duration (minutes)
                   <input required type="number" min={1} max={1440} step={1} value={draft.duration} onChange={(e) => setDraft({ ...draft, duration: e.target.value })} className={`mt-2 ${fieldClass}`} />
                 </label>
